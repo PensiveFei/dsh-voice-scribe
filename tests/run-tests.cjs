@@ -185,11 +185,10 @@ test('host: trust fence blocks cross-site (in host-utils)', () => {
   assert.ok(utilsSrc.includes('isLoopbackHostname'));
 });
 
-test('host: hot-word table applies to cloud and local transcription', () => {
-  // Both API routes must await bounded matching and pass request cancellation.
-  // Avoid the old [''] fallback whose length made the local assertion vacuous.
+test('host: hot-word table applies to cloud, local and Web Speech transcription', () => {
+  // Each engine uses bounded matching and passes request cancellation.
   const calls = src.match(/await applyHotwordsBounded\(text, loadHotwords\(\)\.rules, abort\.signal\)/g) || [];
-  assert.strictEqual(calls.length, 2, 'both cloud and local routes must apply bounded hot words');
+  assert.strictEqual(calls.length, 3, 'all three engines must apply bounded hot words');
 });
 
 test('host: get-settings exposes polishPrompt and hot-word status (no content)', () => {
@@ -239,7 +238,7 @@ test('client: supports alt and alt-space hotkeys', () => {
   assert.ok(clientSrc.includes('if (lower === "control") return "ctrl"'));
   // Presets resolve through parseHotkey: the stored "alt-space" preset name
   // maps to the "alt+space" chord.
-  assert.ok(clientSrc.includes('parseHotkeyCombo(hotkey === "alt-space" ? "alt+space" : hotkey)'));
+  assert.ok(clientSrc.includes('if (hotkey === "alt-space") return parseHotkeyCombo("alt+space")'));
   // Matching is exact on modifiers — no stray Ctrl/Meta/Shift toggles.
   assert.ok(clientSrc.includes('if (parsed.mods.alt !== event.altKey) return false;'));
 });
@@ -260,15 +259,12 @@ test('client: supports a custom hotkey option (custom:<combo>)', () => {
   assert.ok(clientSrc.includes('请再按一次 " + activeTriggerName()'));
 });
 
-test('client: custom hotkey recorder captures keydown/keyup and saves a validated combo', () => {
+test('client: custom hotkey recorder validates captured and typed shortcuts', () => {
   assert.ok(clientSrc.includes('onCaptureKeyDown'));
   assert.ok(clientSrc.includes('onCaptureKeyUp'));
-  assert.ok(clientSrc.includes('serializeEventKey(event)'));
-  assert.ok(clientSrc.includes('isModifierToken(token)'));
-  assert.ok(clientSrc.includes('canonicalComboText(customHotkey)'));
+  assert.ok(clientSrc.includes('const { combo, error } = validateEventHotkey(event)'));
+  assert.ok(clientSrc.includes('const { combo, error } = validateCustomHotkey(customHotkey)'));
   assert.ok(clientSrc.includes('writeJson(HOTKEY_KEY, CUSTOM_HOTKEY_PREFIX + combo)'));
-  // A modifier released alone becomes a modifier-only hotkey (e.g. "alt").
-  assert.ok(clientSrc.includes('if (normalizeKeyToken(event.key) === pendingMod)'));
 });
 
 test('client: defaults to web-speech engine (zero key / zero config)', () => {
@@ -373,7 +369,7 @@ test('client: transcribe surfaces the host error message', () => {
 test('client: interim results enabled + interim fallback on stop', () => {
   assert.ok(clientSrc.includes('recognition.interimResults = true'));
   assert.ok(clientSrc.includes('wsLastInterim'));
-  assert.ok(clientSrc.includes('const text = appendSpeechSegment(wsFinalText, wsLastInterim).trim()'));
+  assert.ok(clientSrc.includes('appendSpeechSegment(wsFinalText, wsLastInterim).trim()'));
 });
 
 test('client: stop shows immediate processing feedback', () => {
@@ -400,8 +396,8 @@ test('client: polish never rejects and keeps raw transcript on failure', () => {
   assert.ok(clientSrc.includes('return data && data.ok === true && typeof data.text === "string" && data.text.trim() !== "" ? data.text : text;'));
 });
 
-test('client: finishWebSpeech has a defensive catch on polish', () => {
-  assert.ok(clientSrc.includes('.then(insert).catch(() => insert(text))'));
+test('client: Web Speech applies host hotwords to its final transcript', () => {
+  assert.ok(clientSrc.includes('hostCall({ action: "apply-hotwords", text }'));
 });
 
 test('client: hotkey ignores repeats and non-composer editable focus', () => {
@@ -1645,14 +1641,14 @@ async function behavioural() {
     );
   });
 
-  await testAsync('local-asr: cleanStaleParts removes only .part/.part.fail', async () => {
+  await testAsync('local-asr: cleanStaleParts preserves resumable files', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vs-clean-'));
     fs.writeFileSync(path.join(dir, 'model.int8.onnx.part'), 'x');
     fs.writeFileSync(path.join(dir, 'model.int8.onnx.part.fail'), 'x');
     fs.writeFileSync(path.join(dir, 'tokens.txt'), 'keep');
     try {
-      assert.strictEqual(await local.cleanStaleParts(dir), 2);
-      assert.deepStrictEqual(fs.readdirSync(dir), ['tokens.txt']);
+      assert.strictEqual(await local.cleanStaleParts(dir), 1);
+      assert.deepStrictEqual(fs.readdirSync(dir).sort(), ['model.int8.onnx.part', 'tokens.txt']);
       assert.strictEqual(await local.cleanStaleParts(path.join(dir, 'missing')), 0);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
@@ -2028,30 +2024,18 @@ async function behavioural() {
     assert.ok(/finally \{\s*startPending = false;/.test(clientSrc));
   });
 
-  test('client: a preview is only rolled back while the composer still holds it', () => {
-    // recDraftBase is initialised to "", so "!== undefined" was ALWAYS true: a
-    // failed cloud transcription silently wiped whatever the user typed while
-    // the recording was being transcribed. The guard is now stronger — the
-    // rollback compares the composer against the span we actually wrote, so a
-    // draft the user edited mid-recording (or already sent) is never clobbered.
+  test('client: recording failures share preview rollback', () => {
+    // An unconditional rollback used to wipe what the user typed during cloud ASR.
     assert.ok(!/if \(recDraftBase !== undefined\) setDraftText/.test(clientSrc),
       'the unconditional rollback must be gone');
     assert.ok(/function rollbackPreview\(baseline\)/.test(clientSrc));
-    assert.ok(/draftText\(\) === previewSpanText/.test(clientSrc), 'the rollback must compare the live composer');
     const gated = clientSrc.match(/rollbackPreview\(recDraftBase\);/g) || [];
     assert.ok(gated.length >= 3, 'every failure path must go through rollbackPreview');
   });
 
-  test('client: the final transcript replaces the live preview span instead of appending', () => {
-    // The old branch also required a draft channel; without one the preview
-    // landed in the textarea through the DOM fallback and the final transcript
-    // was appended on top of it, duplicating the text. commitTranscript keys
-    // off the span we wrote, and appends when the user changed the draft.
+  test('client: local and cloud final transcripts use the shared draft commit', () => {
     assert.ok(!/effectiveEngine\(\) === "local" && draftChannel/.test(clientSrc),
       'the insert decision must not depend on the draft channel');
-    assert.ok(/const rebuild = previewSpanText !== null && current === previewSpanText;/.test(clientSrc));
-    assert.ok(/rebuild \? baseline \+ sep\(baseline\) \+ finalText : current \+ sep\(current\) \+ finalText/.test(clientSrc),
-      'an edited draft must be appended to, not replaced');
     assert.ok(clientSrc.includes('commitTranscript(recDraftBase, text)'));
   });
 
@@ -2060,7 +2044,7 @@ async function behavioural() {
     // interim already written into the textarea — duplicated text. Both engines
     // now commit through commitTranscript, which never depends on the channel.
     assert.ok(!/insertTranscript\(finalText\)/.test(clientSrc), 'the append-after-interim path must be gone');
-    assert.ok(clientSrc.includes('commitTranscript(wsDraftBase, finalText)'));
+    assert.ok(clientSrc.includes('commitTranscript(wsDraftBase, text)'));
     assert.ok(!/function insertTranscript/.test(clientSrc), 'the dead whole-draft appender must be gone');
   });
 

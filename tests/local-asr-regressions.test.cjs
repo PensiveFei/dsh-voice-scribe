@@ -33,15 +33,19 @@ function deferred() {
   return { promise, resolve };
 }
 
-function response(chunks, { status = 200, length, onRead = () => {}, onCancel = () => {} } = {}) {
+function response(chunks, { status = 200, length, contentRange, onRead = () => {}, onCancel = () => {} } = {}) {
   let index = 0;
   return {
     ok: status >= 200 && status < 300,
     status,
-    headers: { get: (name) => name === 'content-length' && length !== undefined ? String(length) : null },
+    headers: { get: (name) => {
+      if (name === 'content-length' && length !== undefined) return String(length);
+      if (name === 'content-range') return contentRange ?? null;
+      return null;
+    } },
     body: { getReader: () => ({
       read: async () => {
-        onRead();
+        await onRead();
         return index < chunks.length ? { done: false, value: chunks[index++] } : { done: true };
       },
       cancel: async () => { onCancel(); }
@@ -104,19 +108,110 @@ test('chunked downloads cannot exceed their artifact byte limit', async () => {
 test('SHA-256 mismatches fail over, and only verified bytes are published', async () => {
   const good = Buffer.from('good');
   const digest = createHash('sha256').update(good).digest('hex');
-  let cancelled = 0;
   const files = { files: {
     'tokens.txt': { minBytes: 4, maxBytes: 4, sha256: digest },
     'model.int8.onnx': { minBytes: 4, maxBytes: 4, sha256: digest }
   } };
   const { state, entries, contents } = await mockedDownload(async (url) => response([
     Buffer.from(String(url).startsWith('https://bad.invalid') ? 'evil' : 'good')
-  ], { length: 4, onCancel: () => { cancelled++; } }), files, ['https://bad.invalid', 'https://good.invalid']);
+  ], { length: 4 }), files, ['https://bad.invalid', 'https://good.invalid']);
   assert.equal(state.error, '');
   assert.deepEqual(entries.sort(), ['model.int8.onnx', 'tokens.txt']);
   assert.deepEqual(contents['tokens.txt'], good);
   assert.deepEqual(contents['model.int8.onnx'], good);
-  assert.equal(cancelled, 2, 'both corrupt mirror responses must be cancelled');
+});
+
+const toyModel = Buffer.from('toy-model');
+const toySpec = { minBytes: toyModel.length, maxBytes: toyModel.length, sha256: createHash('sha256').update(toyModel).digest('hex') };
+const toyFiles = { files: { 'tokens.txt': toySpec, 'model.int8.onnx': toySpec } };
+
+test('cancelling a pinned download retains the written bytes and resumes with Range', async (t) => {
+  const dir = temporaryDir();
+  const part = path.join(dir, 'model.int8.onnx.part');
+  fs.writeFileSync(path.join(dir, 'tokens.txt'), toyModel);
+  const waiting = deferred();
+  const blocked = deferred();
+  const ranges = [];
+  let reads = 0;
+  t.after(async () => {
+    local.cancelModelDownload();
+    blocked.resolve();
+    await waitDownload();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  t.mock.method(globalThis, 'fetch', async (_url, { headers }) => {
+    ranges.push(headers.range);
+    if (!headers.range) return response([toyModel.subarray(0, 3)], {
+      length: toyModel.length,
+      onRead: () => { if (++reads === 2) { waiting.resolve(); return blocked.promise; } },
+    });
+    return response([toyModel.subarray(3)], { status: 206, length: 6, contentRange: 'bytes 3-8/9' });
+  });
+  assert.equal((await local.startModelDownload(dir, ['https://fixture.invalid'], toyFiles)).started, true);
+  await waiting.promise;
+  assert.equal(local.cancelModelDownload(), true);
+  assert.equal((await waitDownload()).cancelled, true);
+  assert.deepEqual(fs.readFileSync(part), toyModel.subarray(0, 3));
+  assert.equal(fs.existsSync(path.join(dir, 'model.int8.onnx')), false);
+  assert.equal((await local.startModelDownload(dir, ['https://fixture.invalid'], toyFiles)).started, true);
+  assert.equal((await waitDownload()).error, '');
+  assert.deepEqual(ranges, [undefined, 'bytes=3-']);
+  assert.deepEqual(fs.readFileSync(path.join(dir, 'model.int8.onnx')), toyModel);
+  assert.equal(fs.existsSync(part), false);
+});
+
+test('download inactivity falls over to the next mirror without discarding model bytes', async () => {
+  const ranges = [];
+  let reads = 0;
+  const { state, contents } = await mockedDownload(async (url, { headers }) => {
+    if (url.endsWith('/tokens.txt')) return response([toyModel], { length: 9 });
+    ranges.push(headers.range);
+    if (url.startsWith('https://stall.invalid')) return response([toyModel.subarray(0, 3)], {
+      length: 9, onRead: () => { if (++reads === 2) return new Promise(() => {}); },
+    });
+    if (url.startsWith('https://wrong-range.invalid')) {
+      return response([toyModel.subarray(3)], { status: 206, length: 6, contentRange: 'bytes 3-8/10' });
+    }
+    return response([toyModel.subarray(3)], { status: 206, length: 6, contentRange: 'bytes 3-8/9' });
+  }, { ...toyFiles, idleTimeoutMs: 150 }, ['https://stall.invalid', 'https://wrong-range.invalid', 'https://fixture.invalid']);
+  assert.equal(state.error, '');
+  assert.deepEqual(ranges, [undefined, 'bytes=3-', 'bytes=3-']);
+  assert.deepEqual(contents['model.int8.onnx'], toyModel);
+});
+
+test('active downloads can outlast the inactivity interval', async () => {
+  const { state, contents } = await mockedDownload(async (url) => {
+    if (url.endsWith('/tokens.txt')) return response([toyModel], { length: 9 });
+    return response([...toyModel].map((byte) => Uint8Array.of(byte)), {
+      length: 9, onRead: () => new Promise((resolve) => setTimeout(resolve, 32)),
+    });
+  }, { ...toyFiles, idleTimeoutMs: 200 });
+  assert.equal(state.error, '');
+  assert.deepEqual(contents['model.int8.onnx'], toyModel);
+});
+
+test('unsupported ranges and checksum failures recover on the same mirror', async (t) => {
+  for (const status of [200, 206, 416]) {
+    await t.test('HTTP ' + status, async (subtest) => {
+      const dir = temporaryDir();
+      subtest.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+      fs.writeFileSync(path.join(dir, 'tokens.txt'), toyModel);
+      fs.writeFileSync(path.join(dir, 'model.int8.onnx.part'), 'old');
+      const ranges = [];
+      subtest.mock.method(globalThis, 'fetch', async (_url, { headers }) => {
+        ranges.push(headers.range);
+        if (headers.range && status === 206) {
+          return response([toyModel.subarray(3)], { status, length: 6, contentRange: 'bytes 3-8/9' });
+        }
+        if (headers.range && status === 416) return response([], { status });
+        return response([toyModel], { length: 9 });
+      });
+      assert.equal((await local.startModelDownload(dir, ['https://fixture.invalid'], toyFiles)).started, true);
+      assert.equal((await waitDownload()).error, '');
+      assert.deepEqual(ranges, status === 200 ? ['bytes=3-'] : ['bytes=3-', undefined]);
+      assert.deepEqual(fs.readFileSync(path.join(dir, 'model.int8.onnx')), toyModel);
+    });
+  }
 });
 
 test('HTTP error responses and missing bodies become ordinary download failures', async () => {

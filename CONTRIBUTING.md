@@ -20,6 +20,8 @@ npm ci --ignore-scripts --omit=optional
 
 上述安装方式与发布门禁一致，省略可选的 `sherpa-onnx-node` 原生依赖；测试用注入加载器覆盖本地识别行为。验证真实 SenseVoice 时，在测试源码目录运行 `npm ci`，准备支持的平台、原生依赖和模型，并在 PR 中单独记录真实推理结果。CI 的常规安装也是 `npm ci`。
 
+验证原生边界时，准备一段含已知短句的自制 16 kHz 单声道 WAV，并将模型文件与词表放在同一目录。运行 `npm run test:native -- ./model ./speech.wav "this is a test"` 可用实际的 `sherpa-onnx-node` 验证插件的 `transcribePcm`。
+
 不要在日常使用的 DSH profile 中执行 `npm install` 来搭建开发环境。集成测试请用单独的测试 profile，按 [README](README.md) 安装本地 `npm pack` 产物，重启宿主并刷新页面。`.gitattributes` 要求文本使用 LF；请保留它，避免 Windows 换行改变源码距离断言。
 
 ## 测试命令

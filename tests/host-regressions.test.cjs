@@ -42,7 +42,7 @@ function within(promise, ms = 750) {
   })]).finally(() => clearTimeout(timer));
 }
 
-async function post(payload, extraHeaders = {}) {
+async function post(payload, extraHeaders = {}, handler = host.handleApi) {
   const req = Object.assign(new PassThrough(), { method: 'POST', headers: { 'content-type': 'application/json', ...extraHeaders } });
   const res = Object.assign(new EventEmitter(), {
     status: 0, headers: {}, writableEnded: false,
@@ -50,7 +50,7 @@ async function post(payload, extraHeaders = {}) {
     writeHead(status, headers) { this.status = status; Object.assign(this.headers, headers); },
     end(body) { this.body = JSON.parse(body); this.writableEnded = true; }
   });
-  const done = host.handleApi(req, res, {});
+  const done = handler(req, res, {});
   req.end(JSON.stringify(payload));
   await done;
   return res;
@@ -82,6 +82,58 @@ test('trust fence rejects userinfo and path components in Host', () => {
     assert.equal(utils.isTrustedApiRequest({ headers: { host: authority } }, []), false, authority);
   }
   assert.equal(utils.isTrustedApiRequest({ headers: { host: 'LOCALHOST:9999' } }, []), true);
+});
+
+test('the mounted API accepts its bind IP and still rejects other authorities and origins', async () => {
+  let handler;
+  host.apply({
+    webStartup: { host: '192.168.12.34', trustedHosts: ['trusted.example:443'], tls: {} },
+    webServer: { register(definition) { handler = definition.handler; return () => {}; } },
+    effect(callback) { callback(); },
+  });
+  const status = (headers) => post({ action: 'local-status' }, headers, handler);
+  assert.equal((await status({ host: '192.168.12.34:443', origin: 'https://192.168.12.34' })).status, 200);
+  assert.equal((await status({ host: 'trusted.example', origin: 'https://trusted.example' })).status, 200);
+  assert.equal((await status({ host: '192.168.12.35:443' })).status, 403);
+  assert.equal((await status({ host: 'trusted.example:444' })).status, 403);
+  assert.equal((await status({ host: '192.168.12.34:443', origin: 'https://other.example' })).status, 403);
+  assert.equal((await status({ host: '192.168.12.34', 'sec-fetch-site': 'cross-site' })).status, 403);
+  assert.equal(utils.isTrustedApiRequest({ headers: { host: '[fd00::1]:8080' } }, [], 'fd00:0:0::1%eth0'), true);
+  assert.equal(utils.isTrustedApiRequest({ headers: { host: '[::]' } }, [], '::'), false);
+  assert.equal(utils.isTrustedApiRequest({ headers: { host: '0.0.0.0' } }, [], '0.0.0.0'), false);
+  assert.equal(utils.isTrustedApiRequest({ headers: { host: 'untrusted.example' } }, [], 'untrusted.example'), false);
+});
+
+test('the hotwords action rewrites text and bounds the input', async (t) => {
+  const file = utils.hotwordsPath();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, 'DeepSeek=deep seek\n');
+  t.after(() => fs.unlinkSync(file));
+  assert.deepEqual((await post({ action: 'apply-hotwords', text: 'hello deep seek' })).body,
+    { ok: true, text: 'hello DeepSeek' });
+  assert.equal((await post({ action: 'apply-hotwords', text: 42 })).status, 400);
+  assert.equal((await post({ action: 'apply-hotwords', text: 'x'.repeat(utils.MAX_HOTWORD_OUTPUT_CHARS + 1) })).status, 400);
+});
+
+test('the model cancellation action aborts a background download and updates local status', async (t) => {
+  let markRequestStarted;
+  const requestStarted = new Promise((resolve) => { markRequestStarted = resolve; });
+  t.mock.method(globalThis, 'fetch', () => {
+    markRequestStarted();
+    return new Promise(() => {});
+  });
+  assert.equal((await post({ action: 'local-download' })).body.started, true);
+  await within(requestStarted);
+  assert.equal((await post({ action: 'local-cancel-download' })).body.cancelled, true);
+  const local = await import('../lib/local-asr.js');
+  for (let i = 0; i < 100 && local.getDownloadState().running; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  const { value } = (await post({ action: 'local-status' })).body;
+  assert.equal(value.cancelled, true);
+  assert.equal(value.downloading, false);
+  assert.equal(value.error, '');
+  assert.equal((await post({ action: 'local-cancel-download' })).body.cancelled, false);
 });
 
 test('API rejects media types that merely begin with application/json', async () => {

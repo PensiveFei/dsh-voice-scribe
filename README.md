@@ -9,7 +9,7 @@
 [![dsh.so install](https://www.dsh.so/badge/install/dsh-voice-scribe.svg)](https://www.dsh.so/artifact/dsh-voice-scribe/)
 [![Listed in awesome-dsh-plugin](https://awesome-dsh-plugin.com/badge.svg)](https://awesome-dsh-plugin.com/p/PensiveFei/dsh-voice-scribe/)
 
-DSH 专属语音输入插件：**点按或按住 Alt 说话、松开/再点按转文字**，结果追加到输入框草稿末尾（不覆盖已输入内容）。
+DSH 专属语音输入插件。**点按或按住 Alt 说话，松开或再次点按转文字**。终稿会替换草稿中仍完整的预览，并保留接在预览后输入的文字。
 Voice input for DeepSeek Harness: tap or hold Alt to talk, get text in the composer.
 
 > ⚠️ 非官方插件，与 DeepSeek / 深度求索公司无关联。使用前请阅读 [SECURITY.md](./SECURITY.md)。
@@ -34,7 +34,7 @@ dsh plugin --profile web add dsh-voice-scribe   # 重启 dsh web 后生效
 ## 使用 Usage
 
 - **麦克风按钮**：输入框右侧 🎤 图标，点击开始说话、再点停止并转写（按钮录音中变红）
-- **热键**：点输入框 → 按 **Alt** 开始说话 → 再按 **Alt** 结束并转写（备选 **Alt+空格**；设置 → 语音输入 → 热键可选「自定义」，录制任意组合键，如 **Ctrl+Shift+V**、**F9**、**Alt+Space**）
+- 点输入框后用 **Alt** 开始和结束录音，备选 **Alt+空格**。在「设置 → 语音输入 → 热键」可录制或手输自定义快捷键，如 **Ctrl+Alt+J**、**F8**。普通字符需搭配 Ctrl、Alt 或 Command。单独的修饰键及浏览器或编辑器的保留快捷键不可用于自定义。
 - **按住说话**：设置 → 语音输入 → 触发方式 可选「按住说话」——按住热键录音、松开自动转写（麦克风按钮同样支持）；自定义组合键在按住模式下同样生效（松开组合键中的任意一键即结束）
 - **实时中间结果**：说话时识别文本实时出现在草稿里（浏览器引擎逐字、本地引擎每 3 秒刷新），停止后替换为最终结果
 - **录音电平指示**：录音中状态条下方显示实时电平条
@@ -47,7 +47,7 @@ dsh plugin --profile web add dsh-voice-scribe   # 重启 dsh web 后生效
 | 引擎 | 说明 |
 |---|---|
 | **自动（默认）** | 本地离线识别优先；不可用时自动回退浏览器识别 |
-| 本地离线识别 | SenseVoice，零配置零 key、**音频不出本机**；首次使用自动下载模型（约 230MB，国内镜像，只需一次） |
+| 本地离线识别 | SenseVoice，零配置零 key，**音频在 DSH 宿主上识别**。首次使用自动下载约 230 MB 的模型 |
 | 浏览器 Web Speech | 零配置；依赖 Google/Microsoft 服务（国内 / Edge Stable 可能不可用） |
 | 云端 ASR（可选） | **服务链**：可配置多个 OpenAI 兼容端点按序尝试、失败自动切换；需在设置中配置 API key |
 
@@ -95,7 +95,7 @@ DeepSeek=deep seek|迪普西克
 /deep\s*seek/DeepSeek/gi
 ```
 
-设置 → 语音输入 页面会显示热词表状态（规则条数 / 文件路径 / 解析错误）。云端与本地离线引擎的转写结果统一应用。
+设置 → 语音输入 页面会显示规则条数、文件路径和解析错误。三个引擎都在转写后、润色前应用热词规则。Web Speech 只把终稿文字发送给 DSH 宿主处理热词，宿主不可用时保留浏览器转写。
 
 0.5.4 起，服务端热词处理在可终止工作线程中执行，保留现有正则与替换语法；
 预算为 2 秒、64 MiB V8 老生代、最多 4 个并发和 1 Mi 字符输出。超时、取消或异常时
@@ -112,11 +112,15 @@ DeepSeek=deep seek|迪普西克
 
 ## 隐私 Privacy
 
-本地引擎音频不出本机；Web Speech 由浏览器语音服务处理；云端 ASR 的 key 只存服务端。
+本地引擎在 DSH 宿主上处理音频。Web Speech 由浏览器语音服务处理。云端 ASR 的 key 只存服务端。
 
 切换云端端点时需要重新确认该端点的 key，旧端点凭据不会被自动转发。
 模型下载固定上游版本并校验大小及 SHA-256；已有缓存只做准确尺寸检查，避免状态轮询重复读取整个模型。
 与预期大小不符的旧模型会要求重新下载。
+
+## 本地模型下载
+
+可在「设置 → 语音输入」选择本地或自动引擎，下载、取消或继续下载模型。取消或连接中断时会保留已写入的部分，镜像支持 Range 时从该位置续传。下载有数据进展时会继续运行，持续 60 秒没有数据时会尝试其他镜像。
 
 ## 与官方语音输入对比 Compare with the official voice input
 
@@ -132,7 +136,7 @@ DSH 从 0.1.7 起自带一个**实验性**的官方语音输入 —— `@deepsee
 |---|---|---|
 | 获取 | 第三方插件，Plugins 面板 / npm 安装 | 随 dsh 分发，**默认关闭**，Plugins 面板启用 |
 | 识别引擎 | 本地 SenseVoice 离线默认 + 浏览器 Web Speech 回退 + **云端服务链（多 provider 故障切换）** | 本地 SenseVoice；**云端识别需自行注册 provider 与凭据** |
-| 触发方式 | **Alt 热键（可自定义任意组合键）/ 按住说话 / 🎤 按钮** | 🎤 按钮 → 录音工具条 → 点 **Stop** |
+| 触发方式 | **Alt 热键（可自定义）/ 按住说话 / 🎤 按钮** | 🎤 按钮 → 录音工具条 → 点 **Stop** |
 | 实时上屏 | ✅ 边说边出（浏览器引擎逐字、本地引擎每 3 秒） | ❌ 官方列为未做（no streaming captions） |
 | 热词 / 规则替换 | ✅ `hot.txt`（字面 + 正则，默认全量替换） | ❌ |
 | 润色 | ✅ 复用 DSH 模型 + 本地规则预润色（省 token） | ❌ |
@@ -156,6 +160,7 @@ DSH 从 0.1.7 起自带一个**实验性**的官方语音输入 —— `@deepsee
 - **声明了三个宿主 peer**（`@deepseek-ai/dsh-llm` / `@deepseek-ai/dsh-host-webserver` / `@deepseek-ai/dsh-web-app`，三者共用同一范围且都标 `optional`）：它们分别是 `llm`、`webServer`、`webStartup` 三个服务的提供方。DSH 0.2.0 起 `dsh-app-boot` 会用 `semver.satisfies(runtime, range, { includePrerelease: true })` 逐个核对 peer，**任一不匹配就整包拒绝加载**；把这三个声明出来，包本身超出范围时你会拿到明确的兼容拒绝信息，而不是插件静默失效。但要注意：这道检查只核对**包**的版本范围，**看不到包里某个服务被改名或移除** —— DSH 0.2.1-rc.1 删掉 `webRuntime` 时 peer 范围依然满足，插件于是静默卡在 `pending`（issue #8）；本版起改为依赖 `webStartup`。`optional` 只挡安装器（不会把一份并行核心树拖进你的 profile），不影响这道检查。
 - 输入框插槽 `conversation.input.right` 在 DSH **0.1.2** 起由 `<textarea>` 改为 Lexical `contenteditable`：0.4.8 起两种形态都支持（读取实时草稿走 `useInput`，写入走 `inputActions.setDraft`）。
 - 界面没有麦克风按钮（旧壳子没有该插槽）时，**Alt 热键仍然可用**。
+- `dsh web --host <局域网 IP>` 启动时，语音接口接受宿主实际绑定的 IP，并继续校验浏览器请求的来源。
 - **桌面端**：官方桌面应用是 Electron 外壳，跑的是与 web 同一套宿主与插件体系（`@deepseek-ai/dsh-desktop-host` 依赖 `dsh-app-boot` / `dsh-host-webserver` / `dsh-home-paths` / `dsh-client-connection`），**同一个插件包两端通用**。
 - **0.1.7-rc.2 核对**：`inputActions.setDraft()` 与 `useInput(s => s.draft)` 均未变化，插件不受影响；同版本新增 `captureInsertion()` / `insertText(text, span)`（按选区插入、一步可撤销、不覆盖引用芯片），适配排期见仓库待办。
 - **实测核对**：0.4.10 逐文件对照了 **DSH 0.1.5-rc.1** 与 0.1.2-rc.1 —— 宿主端 `dsh-host-webserver` 两份字节一致，`webServer` / `webRuntime` / `llm` 三个服务与 `ctx.llm.prepareCall` / 流式 `text-delta` / `finish.reason` 均无变化；客户端 `dsh-client-modules` / `dsh-client-ui-renderer` / `dsh-client-locale` / `dsh-client-ui-settings` 四份字节一致，插槽注册、`setDraft`、`useInput(s => s.draft)`、`[data-composer-card]` + contenteditable 的 DOM 形态全部不变。

@@ -3,6 +3,18 @@
 All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.5.5] — 2026-12-01
+
+### Fixed
+
+- 浏览器和本地识别用终稿替换可识别的预览，保留接在预览后的文字。草稿仍显示上一版预览时也能正确替换。
+- 自定义热键保留普通按键输入及复制、粘贴、撤销等快捷键。录制和手输时会提示拒绝原因，旧配置中的冲突热键回退到 Alt 预设。
+- Web Speech 在润色前通过宿主应用热词规则，宿主请求失败时保留原转写。
+- 本地模型下载支持取消和续传，遇到连接停滞时可切换镜像。设置页会持续显示进度。
+- 语音接口接受 DSH 实际绑定的局域网 IP，并继续拒绝跨站请求。
+- MediaRecorder 停止后 12 秒内仍未收到结束事件时，会释放麦克风并用已经收到的音频走收尾流程。
+- 重新生成锁文件，使 `sherpa-onnx-node` 只声明为可选依赖。新增 `npm run test:native`，已在 Windows x64 用 2.0.3 和真实 SenseVoice 模型验证语音转写。
+
 ## [0.5.4] — 2026-10-24
 
 ### Fixed
