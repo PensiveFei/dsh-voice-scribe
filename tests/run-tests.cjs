@@ -507,7 +507,7 @@ test('client: reads the composer draft through the DSH 0.1.2 useInput hook', () 
   // hook) and NOT a resolved input prop: reading input.draft answered "" for
   // ever, so the baseline stayed empty and every transcript REPLACED the
   // user's draft instead of appending to it.
-  assert.ok(clientSrc.includes('function MicrophoneButton({ input, useInput, inputActions, t: injectedT })'));
+  assert.ok(clientSrc.includes('function MicrophoneButton({ sessionId, voiceSessionId, input, useInput, inputActions, t: injectedT })'));
   assert.ok(clientSrc.includes('useDraft((state) =>'), 'the live draft must come from the slot hook');
   assert.ok(clientSrc.includes('getDraft: () => draftRef.current'));
   assert.ok(!clientSrc.includes('getDraft: () => (input && typeof input.draft === "string")'),
@@ -2021,7 +2021,7 @@ async function behavioural() {
     assert.ok(/let startPending = false;/.test(clientSrc));
     assert.ok(/if \(recording \|\| startPending\) return false;/.test(clientSrc));
     assert.ok(/startPending = true;/.test(clientSrc));
-    assert.ok(/finally \{\s*startPending = false;/.test(clientSrc));
+    assert.ok(/finally \{\s*clearTimeout\(attempt.timer\);\s*if \(pendingAttempt === attempt\) \{\s*pendingAttempt = null;\s*startPending = false;/.test(clientSrc));
   });
 
   test('client: recording failures share preview rollback', () => {
@@ -2183,9 +2183,8 @@ test('client: a local preview never marks in-flight audio as transcribed', () =>
 test('client: a blur while getUserMedia is pending cancels the recording', () => {
   // Alt+Tab during the permission prompt started a recording in the
   // background: the mic stayed hot and nothing stopped it.
-  assert.ok(clientSrc.includes('let cancelPendingStart = false;'));
-  assert.ok(/if \(startPending\) \{[\s\S]{0,120}cancelPendingStart = true;/.test(clientSrc));
-  assert.ok(/if \(cancelPendingStart \|\| lifecycle !== clientLifecycle\) \{[\s\S]{0,260}track.stop\(\)/.test(clientSrc));
+  assert.ok(clientSrc.includes('pendingAttempt === attempt && ownsDraft()'));
+  assert.ok(clientSrc.includes('acquired.getTracks().forEach((track) => track.stop());'));
 });
 
 test('client: the decode AudioContext is closed on every path', () => {

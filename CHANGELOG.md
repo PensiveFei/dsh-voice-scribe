@@ -3,6 +3,15 @@
 All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.5.6] — 2026-12-03
+
+### Fixed
+
+- 本地、云端和 Web Speech 按录音开始时的会话校验草稿归属。切换会话后不再自动写入或撤回，终稿可手动复制。
+- 已请求停止后，窗口失焦不会把转写改成取消。
+- 转写失败时可从当前页面复制未完成的预览或丢弃。主动取消不生成恢复项。
+- 麦克风权限等待支持取消和 30 秒超时。迟到的权限结果只释放本次请求获得的音轨。
+
 ## [0.5.5] — 2026-12-01
 
 ### Fixed

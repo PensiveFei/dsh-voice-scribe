@@ -10,6 +10,8 @@
 [![Listed in awesome-dsh-plugin](https://awesome-dsh-plugin.com/badge.svg)](https://awesome-dsh-plugin.com/p/PensiveFei/dsh-voice-scribe/)
 
 DSH 专属语音输入插件。**点按或按住 Alt 说话，松开或再次点按转文字**。终稿会替换草稿中仍完整的预览，并保留接在预览后输入的文字。
+
+切换会话或输入框不可用时，可在页面右下角展开并复制未插入的终稿。转写失败时，已有预览会标为“未完成”。恢复项只留在当前页面，可手动丢弃，刷新页面或卸载插件后清除。等待麦克风权限时，再次点按或松开长按即可取消，30 秒后自动超时。
 Voice input for DeepSeek Harness: tap or hold Alt to talk, get text in the composer.
 
 > ⚠️ 非官方插件，与 DeepSeek / 深度求索公司无关联。使用前请阅读 [SECURITY.md](./SECURITY.md)。

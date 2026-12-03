@@ -96,13 +96,13 @@ function browser(options = {}) {
   const instrumented = source.replace('module.exports = {', `module.exports = {
     __test: {
       startWebSpeech, stopWebSpeech, startRecording, stopRecording, onWindowBlur,
-      beginHold, endHold, mountHotkey, unmountHotkey, polish, ensureLocalModel,
+      toggleRecording, beginHold, endHold, mountHotkey, unmountHotkey, polish, ensureLocalModel,
       state: () => ({ wsRecording, recording, recordingStopping, busy, startPending, holdActive, recordingEngine }),
       setLocalReady: (value) => { localReady = value; },
     },`);
   const context = vm.createContext({
     window, document,
-    navigator: { language: 'en-US', mediaDevices: { getUserMedia: options.getUserMedia || (async () => stream) } },
+    navigator: { clipboard: options.clipboard, language: 'en-US', mediaDevices: { getUserMedia: options.getUserMedia || (async () => stream) } },
     console, URL, Blob, AbortController, btoa, MediaRecorder: Recorder,
     FileReader: class {
       readAsDataURL() {
@@ -122,7 +122,7 @@ function browser(options = {}) {
   let draft = options.draft ?? 'draft';
   face.setDraftChannel({ getDraft: () => draft, setDraft: (text) => { draft = text; } });
   return {
-    face, state: face.__test.state, api: face.__test, storage, recognizers, recorders, tracks, stream, requests,
+    elements, face, state: face.__test.state, api: face.__test, storage, recognizers, recorders, tracks, stream, requests,
     get draft() { return draft; }, set draft(text) { draft = text; },
     get status() { return elements.find((el) => el.id === 'dsh-voice-input-status')?.textContent || ''; },
     key(type, key, fields = {}) {
@@ -578,4 +578,163 @@ test('cancelling a pending unavailable device does not open a fallback microphon
   assert.equal(calls, 1);
   assert.equal(b.state().startPending, false);
   assert.equal(b.status, '已取消');
+});
+
+function attach(b, sessionId, value) {
+  const draft = { value };
+  b.face.setDraftChannel({ sessionId, getDraft: () => draft.value, setDraft: text => { draft.value = text; } });
+  return draft;
+}
+const recovered = b => b.elements.filter(el => el.readOnly).map(el => el.value);
+
+for (const engine of ['local', 'cloud-asr']) {
+  test(engine + ': final cannot move to another session with an identical draft', async () => {
+    const gate = deferred();
+    const b = browser({ engine, fetch: () => gate.promise });
+    const a = attach(b, 'A', 'same');
+    await b.api.startRecording();
+    b.recorders[0].data();
+    b.api.stopRecording();
+    await new Promise(setImmediate);
+    const other = attach(b, 'B', 'same');
+    gate.resolve({ ok: true, text: 'private' });
+    await new Promise(setImmediate);
+    assert.equal(a.value, 'same');
+    assert.equal(other.value, 'same');
+    assert.deepEqual(recovered(b), ['private']);
+    assert.equal(b.state().busy, false);
+  });
+}
+
+test('Web Speech never previews or rolls back another session, even with the same prefix', () => {
+  const b = browser();
+  const a = attach(b, 'A', '');
+  b.api.startWebSpeech();
+  const rec = b.recognizers[0];
+  rec.result(['one', false]);
+  const other = attach(b, 'B', a.value);
+  rec.result(['two', false]);
+  b.api.onWindowBlur();
+  rec.end();
+  assert.equal(other.value, 'one');
+  assert.deepEqual(recovered(b), []);
+});
+
+test('same-session re-render allows final; switching away and back during polish requires manual copy', async () => {
+  for (const switchAway of [false, true]) {
+    const gate = deferred();
+    const b = browser({ polish: true, fetch: ({action, text}) => action === 'polish' ? gate.promise : {ok:true, text} });
+    const a = attach(b, 'A', '');
+    b.api.startWebSpeech();
+    b.recognizers[0].result(['raw', true]);
+    b.recognizers[0].end();
+    await flush();
+    b.face.setDraftChannel(null);
+    if (switchAway) attach(b, 'B', a.value);
+    const current = attach(b, 'A', a.value);
+    gate.resolve({ok:true, text:'final'});
+    await flush();
+    assert.equal(current.value, switchAway ? 'raw' : 'final');
+    assert.deepEqual(recovered(b), switchAway ? ['final'] : []);
+  }
+});
+
+test('explicit recorder stop survives blur and duplicate end events', async () => {
+  const b = browser({engine:'local', autoStop:false});
+  await b.api.startRecording();
+  const rec = b.recorders[0];
+  rec.data();
+  b.api.stopRecording();
+  b.api.onWindowBlur();
+  rec.end();
+  rec.end();
+  await new Promise(setImmediate);
+  assert.equal(b.requests.length, 1);
+  assert.equal(b.draft, 'draft recognized');
+});
+
+test('explicit Web Speech stop survives blur and includes the last result', async () => {
+  const b = browser();
+  b.api.startWebSpeech();
+  b.api.stopWebSpeech();
+  b.api.onWindowBlur();
+  b.recognizers[0].result(['last', true]);
+  b.recognizers[0].end();
+  await flush();
+  assert.equal(b.draft, 'draft last');
+});
+
+test('failed final saves only speech, separately from typed text, until copy or discard', async () => {
+  let calls = 0;
+  const copied = [];
+  const b = browser({engine:'local', clipboard:{writeText: t => copied.push(t)},
+    fetch: () => ++calls === 1 ? {ok:true, text:'partial'} : {ok:false}});
+  await b.api.startRecording();
+  b.recorders[0].data();
+  b.fire(3000);
+  await new Promise(setImmediate);
+  b.draft += ' typed';
+  b.api.stopRecording();
+  await new Promise(setImmediate);
+  assert.equal(b.draft, 'draft typed');
+  assert.deepEqual(recovered(b), ['partial']);
+  assert.deepEqual(copied, []);
+  await b.elements.find(el => el.textContent === '复制').onclick();
+  assert.deepEqual(copied, ['partial']);
+  b.elements.find(el => el.textContent === '丢弃').onclick();
+  assert.deepEqual(recovered(b), ['']);
+});
+
+for (const cancel of ['blur', 'timeout', 'tap', 'hold', 'switch', 'dispose']) {
+  test('permission ' + cancel + ' releases the lock before a late stream arrives', async () => {
+    const first = deferred(), second = deferred();
+    let calls = 0, stopped = 0;
+    const b = browser({engine:'cloud-asr', getUserMedia: () => ++calls === 1 ? first.promise : second.promise});
+    if (cancel === 'hold') b.api.beginHold();
+    else void b.api.startRecording();
+    if (cancel === 'blur') b.api.onWindowBlur();
+    if (cancel === 'timeout') b.fire(30000);
+    if (cancel === 'tap') b.api.toggleRecording();
+    if (cancel === 'hold') b.api.endHold();
+    if (cancel === 'switch') attach(b, 'B', '');
+    if (cancel === 'dispose') b.api.unmountHotkey();
+    assert.equal(b.state().startPending, false);
+    const retry = b.api.startRecording();
+    first.resolve({getTracks: () => [{stop() { stopped++; }}]});
+    await flush();
+    assert.equal(stopped, 1);
+    assert.equal(b.state().startPending, true);
+    second.resolve(b.stream);
+    assert.equal(await retry, true);
+    assert.equal(b.tracks[0].stops, 0);
+    b.api.unmountHotkey();
+    assert.equal(b.tracks[0].stops, 1);
+  });
+}
+
+test('late permission cannot stop or detach the stream of a running retry', async () => {
+  const late = deferred();
+  let calls = 0, stopped = false;
+  const b = browser({engine:'cloud-asr', getUserMedia: () => ++calls === 1 ? late.promise : Promise.resolve(b.stream)});
+  const old = b.api.startRecording();
+  b.api.onWindowBlur();
+  await b.api.startRecording();
+  late.resolve({getTracks: () => [{stop() { stopped = true; }}]});
+  assert.equal(await old, false);
+  assert.equal(stopped, true);
+  assert.equal(b.state().recording, true);
+  assert.equal(b.tracks[0].stops, 0);
+  b.api.stopRecording();
+  await flush();
+  assert.equal(b.tracks[0].stops, 1);
+});
+
+test('Web Speech failure recovers the last hypothesis without copying the draft', () => {
+  const b = browser();
+  b.api.startWebSpeech();
+  b.recognizers[0].result(['partial', false]);
+  b.recognizers[0].onerror({error:'network'});
+  b.recognizers[0].end();
+  assert.equal(b.draft, 'draft');
+  assert.deepEqual(recovered(b), ['partial']);
 });
