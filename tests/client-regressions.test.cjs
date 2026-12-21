@@ -335,7 +335,7 @@ test('a cancelled Web Speech take is rolled back by the missing-onend watchdog',
   b.api.onWindowBlur();
   b.fire(12_000);
   assert.equal(b.draft, 'draft');
-  assert.equal(b.status, '已取消');
+  assert.equal(b.status, 'status.cancelled');
   assert.equal(b.recognizers[0].aborts, 1);
   assert.equal(b.state().wsRecording, false);
 });
@@ -348,7 +348,7 @@ test('an errored Web Speech take never commits its partial text on watchdog expi
   b.api.stopWebSpeech();
   b.fire(12_000);
   assert.equal(b.draft, 'draft');
-  assert.match(b.status, /权限被拒绝/);
+  assert.equal(b.status, 'status.permissionDenied');
 });
 
 test('late events from a timed-out recognizer cannot end or edit the next take', async () => {
@@ -376,7 +376,7 @@ test('a throwing Web Speech stop uses cancellation handling', () => {
   b.recognizers[0].result(['unwanted', false]);
   b.api.onWindowBlur();
   assert.equal(b.draft, 'draft');
-  assert.equal(b.status, '已取消');
+  assert.equal(b.status, 'status.cancelled');
   assert.equal(b.state().wsRecording, false);
 });
 
@@ -440,7 +440,7 @@ test('a missing MediaRecorder stop event releases the mic and transcribes exactl
   await flush();
   assert.equal(b.requests.length, 1);
   assert.equal(b.state().busy, false);
-  assert.match(b.status, /录音太短/);
+  assert.equal(b.status, 'status.recordingTooShort');
 });
 
 test('an automatic model download keeps polling past ten minutes and observes cancellation', async () => {
@@ -457,7 +457,7 @@ test('an automatic model download keeps polling past ten minutes and observes ca
   cancelled = true;
   b.fire(3000);
   assert.equal(await download, false);
-  assert.match(b.status, /下载已取消/);
+  assert.equal(b.status, 'status.downloadCancelled');
 });
 
 test('transcription in flight blocks a new take and preserves the old baseline', async () => {
@@ -577,7 +577,7 @@ test('cancelling a pending unavailable device does not open a fallback microphon
   assert.equal(await start, false);
   assert.equal(calls, 1);
   assert.equal(b.state().startPending, false);
-  assert.equal(b.status, '已取消');
+    assert.equal(b.status, 'status.cancelled');
 });
 
 function attach(b, sessionId, value) {
@@ -679,9 +679,9 @@ test('failed final saves only speech, separately from typed text, until copy or 
   assert.equal(b.draft, 'draft typed');
   assert.deepEqual(recovered(b), ['partial']);
   assert.deepEqual(copied, []);
-  await b.elements.find(el => el.textContent === '复制').onclick();
+  await b.elements.find(el => el.textContent === 'status.copy').onclick();
   assert.deepEqual(copied, ['partial']);
-  b.elements.find(el => el.textContent === '丢弃').onclick();
+  b.elements.find(el => el.textContent === 'status.discard').onclick();
   assert.deepEqual(recovered(b), ['']);
 });
 
