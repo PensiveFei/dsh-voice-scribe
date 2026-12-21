@@ -256,7 +256,7 @@ test('client: supports a custom hotkey option (custom:<combo>)', () => {
   assert.ok(clientSrc.includes('"hotkey.custom"'));
   assert.ok(clientSrc.includes('"hotkey.customHint"'));
   // Status strings surface the real hotkey instead of a hardcoded Alt.
-  assert.ok(clientSrc.includes('请再按一次 " + activeTriggerName()'));
+  assert.ok(clientSrc.includes('statusText("status.localReadyPress", { hotkey: activeTriggerName() })'));
 });
 
 test('client: displays Command for custom shortcuts on macOS', () => {
@@ -303,7 +303,7 @@ test('client: finds composer textarea via data-composer-card', () => {
 
 test('client: API key never stored in localStorage or logged', () => {
   assert.ok(!/localStorage[\s\S]{0,80}asrApiKey/.test(clientSrc), 'asrApiKey must not be written to localStorage');
-  assert.ok(!/setStatus\([^)]*key/i.test(clientSrc), 'key must not appear in status messages');
+  assert.ok(!/statusText\("status\.[^"]*key/i.test(clientSrc), 'key must not appear in localized status keys');
   assert.ok(clientSrc.includes('row.key = p.key.trim()') || clientSrc.includes('patch.asrApiKey = cloudKey.trim()'), 'key flows to the host patch, never to localStorage');
   assert.ok(!/localStorage[\s\S]{0,120}\.key/.test(clientSrc), 'provider keys must not touch localStorage');
 });
@@ -320,14 +320,18 @@ test('client: registers a settings section (engine/language/hotkey/polish)', () 
   assert.ok(clientSrc.includes('writeJson(POLISH_KEY'));
 });
 
-test('client: locale dictionary is nested per-language (zh/en/ru)', () => {
-  assert.ok(clientSrc.includes('zh: {'));
-  assert.ok(clientSrc.includes('en: {'));
-  assert.ok(clientSrc.includes('settingsLocale.ru = {'));
-  assert.ok(clientSrc.includes('"engine.title": "识别引擎"'));
-  assert.ok(clientSrc.includes('"engine.title": "Recognition engine"'));
-  assert.ok(clientSrc.includes('"engine.title": "Движок распознавания"'));
-  assert.ok(clientSrc.includes('"status.empty": "Текст не распознан. Поднеси микрофон ближе и повтори."'));
+test('client: locale dictionaries have identical zh/en/ru key sets', () => {
+  const extract = (pattern, name) => {
+    const match = clientSrc.match(pattern);
+    assert.ok(match, `${name} dictionary must be present`);
+    return new Set([...match[1].matchAll(/"([^"\\]+)"\s*:/g)].map((item) => item[1]));
+  };
+  const zh = extract(/\n\s*zh: \{([\s\S]*?)\n\s*\},\n\s*en:/, 'zh');
+  const en = extract(/\n\s*en: \{([\s\S]*?)\n\s*\}\n\s*\};\n\s*settingsLocale\.ru =/, 'en');
+  const ru = extract(/\n\s*settingsLocale\.ru = \{([\s\S]*?)\n\s*\};\n\n\s*\/\*\* Small labelled select row/, 'ru');
+  assert.deepStrictEqual([...en].sort(), [...zh].sort(), 'en must have every zh key and no extras');
+  assert.deepStrictEqual([...ru].sort(), [...zh].sort(), 'ru must have every zh key and no extras');
+  assert.ok(clientSrc.includes('statusTranslate("status.empty")'), 'empty status must use the locale service');
 });
 
 test('client: settings row re-renders on change (useState bump)', () => {
@@ -357,8 +361,8 @@ test('client: web-speech network error guides the user to cloud ASR', () => {
   // A bare "需联网" leaves users stuck on mainland-China networks where the
   // Google/Microsoft speech backend is blocked — the message must say how to
   // switch engines.
-  assert.ok(clientSrc.includes('切换「本地离线识别」或「云端 ASR」'));
-  assert.ok(/event\.error === "network"[\s\S]{0,600}切换「本地离线识别」/.test(clientSrc));
+  assert.ok(clientSrc.includes('status.webSpeechNetwork'));
+  assert.ok(/event\.error === "network"[\s\S]{0,600}status\.webSpeechNetwork/.test(clientSrc));
   assert.ok(clientSrc.includes('warn.wsChrome'), 'Chrome users need a settings hint (Google is blocked in CN; Edge uses Microsoft)');
 });
 
@@ -381,7 +385,7 @@ test('client: interim results enabled + interim fallback on stop', () => {
 });
 
 test('client: stop shows immediate processing feedback', () => {
-  assert.ok(clientSrc.includes('setStatus("⏳ 处理中…", true)'));
+  assert.ok(clientSrc.includes('setStatus(statusText("status.processing"), true)'));
 });
 
 test('client: MediaRecorder failure releases the microphone stream', () => {
@@ -445,8 +449,8 @@ test('client: no-key warning is gated on the cloud engine (auto/local are keyles
 });
 
 test('client: polish status is persistent (no premature fade)', () => {
-  assert.ok(clientSrc.includes('setStatus("✨ 润色中…", true)'));
-  assert.ok(!clientSrc.includes('setStatus("✨ 润色中…")'), 'transient polish status would fade mid-call');
+  assert.ok(clientSrc.includes('setStatus(statusText("status.polishing"), true)'));
+  assert.ok(!clientSrc.includes('setStatus(statusText("status.polishing"))'), 'transient polish status would fade mid-call');
 });
 
 test('client: local-transcribe gets a longer timeout than the generic cap', () => {
@@ -596,7 +600,8 @@ test('client: mic button mirrors the hold gesture in hold mode', () => {
 });
 
 test('client: hold-mode recording status says 松开结束', () => {
-  assert.ok(clientSrc.includes('readMode() === "hold" ? "松开结束" : "再按一次结束"'));
+  assert.ok(clientSrc.includes('statusText("status.releaseToStop")'));
+  assert.ok(clientSrc.includes('statusText("status.tapToStop")'));
 });
 
 test('client: recording level meter (Web Audio analyser) with full teardown', () => {
@@ -2586,8 +2591,8 @@ test('client(behaviour): the silence hint only fires for a silent take', () => {
   const face = loadClientFace(modernComposerDom());
   assert.strictEqual(face.silenceHint(null), '', 'an unknown level must never be reported as silence');
   assert.strictEqual(face.silenceHint(undefined), '');
-  assert.match(face.silenceHint(0), /输入电平≈0/, 'a dead-flat take is the silent-device signature');
-  assert.match(face.silenceHint(0.004), /输入电平≈0/);
+  assert.strictEqual(face.silenceHint(0), 'status.silenceHint', 'a dead-flat take is the silent-device signature');
+  assert.strictEqual(face.silenceHint(0.004), 'status.silenceHint');
   assert.strictEqual(face.silenceHint(0.02), '', 'faint but real audio keeps the plain hint');
 });
 
