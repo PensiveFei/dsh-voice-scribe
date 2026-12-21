@@ -259,6 +259,11 @@ test('client: supports a custom hotkey option (custom:<combo>)', () => {
   assert.ok(clientSrc.includes('请再按一次 " + activeTriggerName()'));
 });
 
+test('client: displays Command for custom shortcuts on macOS', () => {
+  assert.ok(clientSrc.includes('navigator.platform || navigator.userAgent'));
+  assert.ok(clientSrc.includes('? "Command" : "Meta"'));
+});
+
 test('client: custom hotkey recorder validates captured and typed shortcuts', () => {
   assert.ok(clientSrc.includes('onCaptureKeyDown'));
   assert.ok(clientSrc.includes('onCaptureKeyUp'));
@@ -315,11 +320,14 @@ test('client: registers a settings section (engine/language/hotkey/polish)', () 
   assert.ok(clientSrc.includes('writeJson(POLISH_KEY'));
 });
 
-test('client: locale dictionary is nested per-language (zh/en)', () => {
+test('client: locale dictionary is nested per-language (zh/en/ru)', () => {
   assert.ok(clientSrc.includes('zh: {'));
   assert.ok(clientSrc.includes('en: {'));
+  assert.ok(clientSrc.includes('settingsLocale.ru = {'));
   assert.ok(clientSrc.includes('"engine.title": "识别引擎"'));
   assert.ok(clientSrc.includes('"engine.title": "Recognition engine"'));
+  assert.ok(clientSrc.includes('"engine.title": "Движок распознавания"'));
+  assert.ok(clientSrc.includes('"status.empty": "Текст не распознан. Поднеси микрофон ближе и повтори."'));
 });
 
 test('client: settings row re-renders on change (useState bump)', () => {
